@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1020">
+<title>Scalping Order Flow · Binance Futures</title>
+<style>
+:root{color-scheme:dark;--bg:#080d19;--panel:#111a2b;--line:#26334a;--muted:#91a0b8;--text:#eef4ff;--blue:#2496ff;--red:#ff5364;--green:#37d6a0;--gold:#ffc83d}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#0b1222,#070b14);color:var(--text);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 10px env(safe-area-inset-bottom)}
+main{max-width:900px;margin:0 auto;padding:12px 0 24px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+h1{font-size:17px;margin:0}.pill{border:1px solid var(--line);border-radius:99px;padding:6px 10px;font-size:12px;white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red);margin-right:6px}.ok .dot{background:var(--green);box-shadow:0 0 8px var(--green)}
+.panel{background:rgba(17,26,43,.95);border:1px solid var(--line);border-radius:14px;padding:10px;margin-bottom:8px}
+.price{font-size:28px;font-weight:750;letter-spacing:-1px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.m{background:#0b1424;border:1px solid #24334b;border-radius:10px;padding:7px}.m .l{font-size:10px;color:var(--muted)}.m .v{font-size:14px;font-weight:700;margin-top:3px}
+.buy,.pos{color:var(--blue)}.sell,.neg{color:var(--red)}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px;color:var(--muted)}
+.ctl label{display:flex;align-items:center;gap:4px}
+select,input,button{border:1px solid var(--line);background:#1a2941;color:var(--text);border-radius:8px;padding:7px 8px;font-size:12px}input[type=number]{width:70px}
+canvas{display:block;width:100%;background:#0b1424;border:1px solid #24334b;border-radius:10px;touch-action:pan-y}
+#bub{height:340px}#cvd{height:90px;margin-top:6px}
+#alert{min-height:34px;border-radius:10px;padding:8px 10px;font-size:13px;font-weight:650;background:#0b1424;border:1px solid #24334b;color:var(--muted);margin-bottom:8px}
+#alert.flash{color:#111;background:var(--gold);border-color:var(--gold)}
+.note{font-size:11px;line-height:1.5;color:var(--muted)}
+@media(max-width:480px){.grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Scalping Order Flow</h1><div id="st" class="pill"><span class="dot"></span><span id="stt">Conectando…</span></div></header>
+<div id="alert">Sin alertas</div>
+<section class="panel">
+ <div class="price" id="price">—</div>
+ <div class="grid">
+  <div class="m"><div class="l">Δ 10 s</div><div class="v" id="d10">0</div></div>
+  <div class="m"><div class="l">Δ 60 s</div><div class="v" id="d60">0</div></div>
+  <div class="m"><div class="l">Vol 60 s</div><div class="v" id="v60">0</div></div>
+  <div class="m"><div class="l">Trades/s</div><div class="v" id="tps">0</div></div>
+ </div>
+</section>
+<section class="panel">
+ <div class="ctl">
+  <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
+  <label>Burbuja <select id="bk"><option value="5">5 s</option><option value="15">15 s</option></select></label>
+  <label>Precio <select id="step"></select></label>
+  <label>Ventana <select id="win"><option value="120">2 min</option><option value="180" selected>3 min</option><option value="300">5 min</option></select></label>
+ </div>
+ <div class="ctl" style="margin:8px 0">
+  <label>Print grande ≥ <input type="number" id="big" min="0" step="any"></label>
+  <label>Absorción vol 10 s ≥ <input type="number" id="abs" min="0" step="any"></label>
+  <label>rango ≤ <input type="number" id="rng" min="0" step="any"></label>
+  <label><input type="checkbox" id="snd" checked> Sonido/vibración</label>
+  <button id="rst">Reiniciar</button>
+ </div>
+ <canvas id="bub"></canvas>
+ <canvas id="cvd"></canvas>
+ <div class="note" id="note" style="margin-top:6px">Azul = compra agresora, rojo = venta agresora. Aro dorado = print grande. Panel inferior = CVD (delta acumulado) de la ventana.</div>
+</section>
+<p class="note">Datos públicos de Binance USDⓈ-M Futures (aggTrade). No se envían órdenes ni se usan claves. Herramienta de visualización: no es una señal ni garantiza resultados. Acumula desde que abres la página.</p>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+const PRE={BTCUSDT:{steps:[1,2,5],step:2,big:1,abs:5,rng:2},ETHUSDT:{steps:[.1,.5,1],step:.5,big:20,abs:100,rng:1},SOLUSDT:{steps:[.05,.1,.2],step:.1,big:500,abs:2000,rng:.2}};
+let ws,retry,delay=1500,manual=false,sym="BTCUSDT",trades=[],cvdPts=[],cvd=0,last=0,lastAbs=0,audio=null;
+const f=(n,d=2)=>Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const cv=[$("bub"),$("cvd")],cx=cv.map(c=>c.getContext("2d"));
+function preset(){
+ const p=PRE[sym];$("step").innerHTML=p.steps.map(s=>`<option value="${s}">${s}</option>`).join("");
+ $("step").value=p.step;$("big").value=p.big;$("abs").value=p.abs;$("rng").value=p.rng;
+}
+function reset(){trades=[];cvdPts=[];cvd=0;last=0;$("price").textContent="—";}
+function beep(){
+ if(!$("snd").checked)return;
+ try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator(),g=audio.createGain();
+  o.frequency.value=880;g.gain.value=.08;o.connect(g);g.connect(audio.destination);o.start();o.stop(audio.currentTime+.12);}catch(e){}
+ try{navigator.vibrate&&navigator.vibrate(120);}catch(e){}
+}
+function alertMsg(t){const a=$("alert");a.textContent=new Date().toLocaleTimeString()+" · "+t;a.classList.add("flash");setTimeout(()=>a.classList.remove("flash"),1500);beep();}
+function add(x){
+ const p=+x.p,q=+x.q,t=+x.T;if(!isFinite(p)||!isFinite(q)||!isFinite(t))return;
+ const buy=!x.m;trades.push({t,p,q,buy});cvd+=buy?q:-q;cvdPts.push({t,v:cvd});last=p;
+ $("price").textContent=f(p);
+ if(q>=+$("big").value&&+$("big").value>0)alertMsg("Print grande "+(buy?"COMPRA":"VENTA")+" "+f(q,3)+" @ "+f(p));
+}
+function prune(){const cut=Date.now()-310000;let i=0;while(i<trades.length&&trades[i].t<cut)i++;if(i)trades.splice(0,i);i=0;while(i<cvdPts.length&&cvdPts[i].t<cut)i++;if(i)cvdPts.splice(0,i);}
+function sums(ms){const s=Date.now()-ms;let b=0,v=0;for(let i=trades.length-1;i>=0&&trades[i].t>=s;i--){v+=trades[i].q;b+=trades[i].buy?trades[i].q:-trades[i].q;}return{d:b,v,n:0};}
+function checkAbs(){
+ const now=Date.now();if(now-lastAbs<15000)return;
+ const s=now-10000;let b=0,se=0,lo=1e12,hi=0;
+ for(let i=trades.length-1;i>=0&&trades[i].t>=s;i--){const x=trades[i];if(x.buy)b+=x.q;else se+=x.q;lo=Math.min(lo,x.p);hi=Math.max(hi,x.p);}
+ const th=+$("abs").value,rg=+$("rng").value;if(!th||hi<lo)return;
+ if(hi-lo<=rg){
+  if(b>=th&&b>se*1.5){lastAbs=now;alertMsg("Absorción: compra agresora "+f(b,1)+" sin avanzar (rango "+f(hi-lo)+") → posible oferta pasiva");}
+  else if(se>=th&&se>b*1.5){lastAbs=now;alertMsg("Absorción: venta agresora "+f(se,1)+" sin caer (rango "+f(hi-lo)+") → posible demanda pasiva");}
+ }
+}
+function size(){const d=Math.min(devicePixelRatio||1,2);cv.forEach((c,i)=>{const r=c.getBoundingClientRect();c.width=Math.max(1,r.width*d|0);c.height=Math.max(1,r.height*d|0);cx[i].setTransform(d,0,0,d,0,0);});}
+function draw(){
+ const W=+$("win").value*1000,B=+$("bk").value*1000,step=+$("step").value,now=Date.now(),start=now-W;
+ const c=cx[0],r=cv[0].getBoundingClientRect(),w=r.width,h=r.height;if(!w)return;
+ c.clearRect(0,0,w,h);c.fillStyle="#0b1424";c.fillRect(0,0,w,h);
+ const L=58,R=8,T=10,Bt=22,pw=w-L-R,ph=h-T-Bt;
+ const vis=[];for(let i=trades.length-1;i>=0&&trades[i].t>=start;i--)vis.push(trades[i]);
+ let lo=last-step*6,hi=last+step*6;
+ if(vis.length){lo=Math.min(lo,...vis.map(v=>v.p));hi=Math.max(hi,...vis.map(v=>v.p));}
+ const pad=Math.max(step*2,(hi-lo)*.08);lo-=pad;hi+=pad;if(hi<=lo)hi=lo+step;
+ const X=t=>L+(t-start)/W*pw,Y=p=>T+(hi-p)/(hi-lo)*ph;
+ c.font="10px -apple-system,sans-serif";c.textAlign="right";c.textBaseline="middle";
+ for(let i=0;i<=5;i++){const p=lo+(hi-lo)*i/5,y=Y(p);c.strokeStyle="rgba(145,160,184,.14)";c.beginPath();c.moveTo(L,y);c.lineTo(w-R,y);c.stroke();c.fillStyle="#91a0b8";c.fillText(f(p,step<1?2:1),L-6,y);}
+ c.textAlign="center";c.textBaseline="top";
+ for(let i=0;i<4;i++){const t=start+W*i/3,x=X(t);c.fillStyle="#91a0b8";c.fillText(new Date(t).toLocaleTimeString([],{minute:"2-digit",second:"2-digit"}),Math.min(x,w-R-14),h-Bt+6);}
+ const m=new Map();
+ vis.forEach(v=>{const bt=Math.floor(v.t/B)*B,bp=Math.floor(v.p/step)*step,k=bt+"|"+bp;let o=m.get(k);if(!o){o={bt,bp,b:0,s:0};m.set(k,o);}v.buy?o.b+=v.q:o.s+=v.q;});
+ let mx=0;m.forEach(o=>{mx=Math.max(mx,o.b,o.s);});
+ const off=Math.min(8,pw*B/W/4);
+ m.forEach(o=>{const x=X(o.bt+B/2),y=Y(o.bp+step/2);
+  [["b",o.b,-off,"#2496ff","#8acbff"],["s",o.s,off,"#ff5364","#ffadb6"]].forEach(([k,q,dx,fc,sc])=>{
+   if(!q)return;const rad=Math.min(24,Math.max(4,4+Math.sqrt(q/mx)*18));
+   c.globalAlpha=.75;c.fillStyle=fc;c.beginPath();c.arc(x+dx,y,rad,0,7);c.fill();c.globalAlpha=1;c.strokeStyle=sc;c.stroke();
+   if(rad>=11){c.fillStyle="#fff";c.font="bold 9px -apple-system,sans-serif";c.textBaseline="middle";c.fillText(q>=10?q.toFixed(0):q.toFixed(2),x+dx,y);}
+  });});
+ const big=+$("big").value;
+ if(big>0)vis.forEach(v=>{if(v.q>=big){const x=X(v.t),y=Y(v.p);c.strokeStyle="#ffc83d";c.lineWidth=2;c.beginPath();c.arc(x,y,8,0,7);c.stroke();c.lineWidth=1;}});
+ if(!vis.length){c.fillStyle="#91a0b8";c.textAlign="center";c.textBaseline="middle";c.fillText("Esperando operaciones…",L+pw/2,T+ph/2);}
+ // CVD
+ const d=cx[1],rr=cv[1].getBoundingClientRect(),w2=rr.width,h2=rr.height;
+ d.clearRect(0,0,w2,h2);d.fillStyle="#0b1424";d.fillRect(0,0,w2,h2);
+ const pts=cvdPts.filter(p=>p.t>=start);
+ if(pts.length>1){
+  const base=pts[0].v,vs=pts.map(p=>p.v-base),a=Math.min(0,...vs),z=Math.max(0,...vs),sp=(z-a)||1;
+  const Xc=t=>L+(t-start)/W*(w2-L-R),Yc=v=>8+(z-v)/sp*(h2-16);
+  d.strokeStyle="rgba(145,160,184,.25)";d.beginPath();d.moveTo(L,Yc(0));d.lineTo(w2-R,Yc(0));d.stroke();
+  const net=vs[vs.length-1];d.strokeStyle=net>=0?"#2496ff":"#ff5364";d.lineWidth=1.5;d.beginPath();
+  pts.forEach((p,i)=>{const x=Xc(p.t),y=Yc(p.v-base);i?d.lineTo(x,y):d.moveTo(x,y);});d.stroke();d.lineWidth=1;
+  d.fillStyle="#91a0b8";d.font="10px -apple-system,sans-serif";d.textAlign="right";d.textBaseline="middle";d.fillText("CVD "+(net>0?"+":"")+f(net,2),L-6,h2/2);
+ }
+ const s10=sums(10000),s60=sums(60000);
+ $("d10").textContent=(s10.d>0?"+":"")+f(s10.d,3);$("d10").className="v "+(s10.d>0?"pos":s10.d<0?"neg":"");
+ $("d60").textContent=(s60.d>0?"+":"")+f(s60.d,3);$("d60").className="v "+(s60.d>0?"pos":s60.d<0?"neg":"");
+ $("v60").textContent=f(s60.v,2);
+ let n=0;for(let i=trades.length-1;i>=0&&trades[i].t>=now-5000;i--)n++;$("tps").textContent=(n/5).toFixed(1);
+}
+function status(ok,t){$("st").className="pill "+(ok?"ok":"");$("stt").textContent=t;}
+function connect(){
+ manual=false;clearTimeout(retry);status(false,"Conectando…");
+ try{ws=new WebSocket("wss://fstream.binance.com/market/ws/"+sym.toLowerCase()+"@aggTrade");}catch(e){again();return;}
+ const mine=ws;
+ mine.onopen=()=>{delay=1500;status(true,"En directo · "+sym);};
+ mine.onmessage=e=>{try{const d=JSON.parse(e.data);if(d.e==="aggTrade")add(d);}catch(_){}};
+ mine.onerror=()=>status(false,"Error");
+ mine.onclose=()=>{if(mine!==ws)return;status(false,"Desconectado");if(!manual)again();};
+}
+function again(){clearTimeout(retry);retry=setTimeout(connect,delay);delay=Math.min(delay*2,15000);}
+$("sym").onchange=e=>{sym=e.target.value;manual=true;if(ws)ws.close();reset();preset();connect();};
+$("rst").onclick=reset;
+document.body.addEventListener("click",()=>{try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume();}catch(e){}},{once:true});
+addEventListener("resize",()=>{size();draw();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!ws||ws.readyState>1))connect();});
+preset();size();connect();
+setInterval(()=>{prune();checkAbs();draw();},250);
+})();
+</script>
+</body>
+</html>
